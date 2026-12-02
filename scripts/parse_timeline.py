@@ -116,6 +116,9 @@ def parse(desc: str | None) -> dict[str, object]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--new-only", action="store_true",
+                    help="only listings missing from listing_timeline (or whose Etsy-side "
+                         "delivery window has just arrived), then upsert instead of truncate")
     args = ap.parse_args()
 
     e = dict(
@@ -133,11 +136,19 @@ def main() -> int:
     with psycopg.connect(dsn, autocommit=True, connect_timeout=40) as c:
         q = c.cursor()
         q.execute("set default_transaction_read_only = off")
-        q.execute("""select etsy_id, description, shipping_origin, price_usd, prev_price,
-                            reviews, listing_date, first_seen,
-                            delivery_min_days, delivery_max_days,
-                            processing_min_days, processing_max_days
-                       from listings""")
+        where = ""
+        if args.new_only:
+            where = """
+              where not exists (select 1 from public.listing_timeline t where t.etsy_id = l.etsy_id)
+                 or (l.delivery_max_days is not null
+                     and not exists (select 1 from public.listing_timeline t
+                                      where t.etsy_id = l.etsy_id and t.timeline_source = 'etsy'))
+            """
+        q.execute(f"""select l.etsy_id, l.description, l.shipping_origin, l.price_usd, l.prev_price,
+                            l.reviews, l.listing_date, l.first_seen,
+                            l.delivery_min_days, l.delivery_max_days,
+                            l.processing_min_days, l.processing_max_days
+                       from listings l {where}""")
         for (eid, desc, origin, price, prev, reviews, ldate, fseen,
              e_dmin, e_dmax, e_pmin, e_pmax) in q.fetchall():
             p = parse(desc)
@@ -193,6 +204,33 @@ def main() -> int:
                   timeline_source text
                 )""")
             w.execute("alter table public.listing_timeline add column if not exists timeline_source text")
+            if args.new_only:
+                w.execute("drop table if exists _tl_stage")
+                w.execute("create temp table _tl_stage (like public.listing_timeline)")
+                with w.copy(
+                    "copy _tl_stage (etsy_id, shipping_origin, delivery_min, delivery_max,"
+                    " processing_min, processing_max, how_to_order, icon_chart, discount_pct,"
+                    " review_vel_pm, split_timeline, timeline_source) from stdin"
+                ) as cp:
+                    for r in rows:
+                        cp.write_row(r)
+                w.execute("""insert into public.listing_timeline
+                             select * from _tl_stage
+                             on conflict (etsy_id) do update set
+                               shipping_origin = excluded.shipping_origin,
+                               delivery_min    = excluded.delivery_min,
+                               delivery_max    = excluded.delivery_max,
+                               processing_min  = excluded.processing_min,
+                               processing_max  = excluded.processing_max,
+                               how_to_order    = excluded.how_to_order,
+                               icon_chart      = excluded.icon_chart,
+                               discount_pct    = excluded.discount_pct,
+                               review_vel_pm   = excluded.review_vel_pm,
+                               split_timeline  = excluded.split_timeline,
+                               timeline_source = excluded.timeline_source""")
+                w.execute("drop table if exists _tl_stage")
+                print(f"upserted {len(rows)} rows")
+                return 0
             w.execute("truncate public.listing_timeline")
             with w.copy(
                 "copy public.listing_timeline (etsy_id, shipping_origin, delivery_min, delivery_max,"
