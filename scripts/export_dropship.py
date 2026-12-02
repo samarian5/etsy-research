@@ -56,20 +56,28 @@ def main() -> int:
             select shop_name, tier, score, listings, keywords, kw_list,
                    pct_china, pct_personalised, pct_variations, pct_supplier_specs,
                    pct_device_range, pct_catalogue, sig3_n, max_shops_in_sig,
+                   pct_split, deliv_n, med_delivery_days, med_processing_days,
+                   pct_howto, pct_icon, pct_discounted, med_review_vel_pm,
                    median_price, median_fav, median_reviews, top_title, top_listing,
                    concat_ws('|',
                      case when coalesce(pct_china,0)          >= 50 then 'ships-from-CN' end,
+                     case when coalesce(pct_split,0)          >= 50 and deliv_n >= 3
+                          then 'long-transit-domestic' end,
                      case when coalesce(pct_supplier_specs,0) >= 60 then 'supplier-copy' end,
                      case when coalesce(pct_personalised,0)   >= 30 then 'personalised'  end,
                      case when coalesce(pct_variations,0)     >= 50 then 'variation-sprawl' end,
                      case when coalesce(pct_device_range,0)   >= 30 then 'multi-device' end,
-                     case when coalesce(sig3_n,0)             >= 2  then 'cloned-title' end
+                     case when coalesce(sig3_n,0)             >= 2  then 'cloned-title' end,
+                     case when coalesce(pct_howto,0)          >= 60 then 'how-to-order-block' end,
+                     case when coalesce(pct_icon,0)           >= 25 then 'icon-chart' end,
+                     case when coalesce(pct_discounted,0)     >= 50 then 'discount-anchor' end
                    ) as why_flagged
               from dropship_candidates_mv
              where tier in ('A','B')
                 or (pct_personalised >= 50 and listings >= 3)
                 or pct_supplier_specs >= 60
                 or pct_variations >= 60
+                or (coalesce(pct_split,0) >= 25 and deliv_n >= 3)
              order by case tier when 'A' then 0 when 'B' then 1 else 2 end,
                       score desc, listings desc
              limit %s
