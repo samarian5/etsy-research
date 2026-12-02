@@ -326,6 +326,10 @@ def extract_detail(html: str, soup, url: str) -> dict:
         "free_shipping": None, "variation_count": None, "images_count": None,
         "listing_date": None, "availability": None, "quantity": None,
         "shipping_origin": None,
+        "delivery_min_days": None,
+        "delivery_max_days": None,
+        "processing_min_days": None,
+        "processing_max_days": None,
         "category_path": None, "description": None, "description_html": None,
         "thumbnail_url": None, "gallery": None, "carts": None, "bought_24h": None,
         "extraction": {"jsonld": False, "embedded": False, "dom": False, "warnings": []},
@@ -390,6 +394,30 @@ def extract_detail(html: str, soup, url: str) -> dict:
                 if isinstance(origin, dict):
                     bits = [origin.get("addressRegion"), origin.get("addressCountry")]
                     out["shipping_origin"] = "/".join(b for b in bits if b) or None
+
+                # Etsy's own delivery estimate, as schema.org spells it:
+                #   deliveryTime: {handlingTime: {...}, transitTime: {...}}
+                # Each window is {minValue, maxValue, unitCode}. Days are the unit that
+                # matters; HOUR units are rounded up so a 72-hour window reads as 3 days.
+                dt = ship.get("deliveryTime") or {}
+                if isinstance(dt, dict):
+                    for key, lo_k, hi_k in (("handlingTime", "processing_min_days", "processing_max_days"),
+                                            ("transitTime", "delivery_min_days", "delivery_max_days")):
+                        win = dt.get(key) or {}
+                        if not isinstance(win, dict):
+                            continue
+                        unit = str(win.get("unitCode") or "DAY").upper()
+                        for src_k, dst_k in (("minValue", lo_k), ("maxValue", hi_k)):
+                            v = win.get(src_k)
+                            if v is None:
+                                continue
+                            try:
+                                v = float(v)
+                            except (TypeError, ValueError):
+                                continue
+                            days = int(-(-v // 24)) if unit.startswith("HOUR") else int(-(-v // 1))
+                            if 0 <= days <= 120:
+                                out[dst_k] = days
 
     # 2) Embedded state (Etsy ships a big JSON blob; keys survive markup redesigns)
     embedded_patterns = {
@@ -489,6 +517,16 @@ def extract_detail(html: str, soup, url: str) -> dict:
         ship_blob = node.get_text(" ", strip=True) if node else page_text
     out["free_shipping"] = bool(re.search(r"\bfree shipping\b", ship_blob, re.I)) and not \
         bool(re.search(r"free shipping on orders? over", ship_blob, re.I))
+
+    # 4) Fallback for the delivery window: some pages print "Arrives in 5-10 business days"
+    # instead of a dated range, and JSON-LD is absent on a minority of pages.
+    if out["delivery_max_days"] is None and ship_blob:
+        m = re.search(r"(\d{1,2})\s*(?:-|\u2013|to)\s*(\d{1,2})\s*(?:business\s+|working\s+)?days",
+                      ship_blob, re.I)
+        if m:
+            lo, hi = int(m.group(1)), int(m.group(2))
+            if 0 < lo <= hi <= 120:
+                out["delivery_min_days"], out["delivery_max_days"] = lo, hi
 
     # "Listed on Nov 3, 2026" — verified identical across three separate crawls of
     # the same listing, so it is the listing's date, not the page's render date.
@@ -1158,6 +1196,10 @@ class Crawl:
                 "availability": detail["availability"],
                 "quantity": detail["quantity"],
                 "shipping_origin": detail["shipping_origin"],
+                "delivery_min_days": detail.get("delivery_min_days"),
+                "delivery_max_days": detail.get("delivery_max_days"),
+                "processing_min_days": detail.get("processing_min_days"),
+                "processing_max_days": detail.get("processing_max_days"),
                 "is_ad": card.get("is_ad"),
                 "category_path": detail["category_path"],
                 "thumbnail_url": detail["thumbnail_url"],
