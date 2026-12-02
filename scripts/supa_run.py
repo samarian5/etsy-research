@@ -198,6 +198,10 @@ def main() -> int:
             log(f"[cases] niche mapping refreshed: {out}")
             out = supa._call("POST", "/rest/v1/rpc/refresh_signals_views", {})
             log(f"[signals] matviews refreshed: {out}")
+            # Dropship board: catalogue signatures + the shipping-time tells. Five
+            # matviews, ~45 s; runs once per slice, not per request.
+            out = supa._call("POST", "/rest/v1/rpc/refresh_dropship_views", {})
+            log(f"[dropship] candidate tiering refreshed: {out}")
         except Exception as e:                              # noqa: BLE001
             log(f"[design] refresh skipped: {type(e).__name__}: {e}")
 
