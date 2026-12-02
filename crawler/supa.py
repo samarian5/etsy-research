@@ -191,7 +191,10 @@ class Supa:
             # 0019: the design half — gallery, urgency counters. The DNA fields
             # (design_text, layout, bg, colours) are filled later by design_dna.py
             # reading the artwork itself, never guessed here.
-            "gallery", "carts", "bought_24h")
+            "gallery", "carts", "bought_24h",
+            # 0029: Etsy's own delivery/handling window, parsed off the same page
+            "delivery_min_days", "delivery_max_days",
+            "processing_min_days", "processing_max_days")
 
     def ingest(self, rows: list[dict], run_id: str, keyword: str,
                batch: int = 25) -> dict:
