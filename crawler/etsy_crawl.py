@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import faulthandler
+import datetime as _dt
 import gzip
 import json
 import os
@@ -313,6 +314,58 @@ def extract_related(soup, keyword: str, limit: int = 24) -> list[str]:
     return out
 
 
+
+# ---------------------------------------------------------------------------
+# Arrival window. Etsy prints dates ("Arrives Dec 5 - Dec 10"), not day counts,
+# and its JSON-LD carries deliveryTime on only a small minority of listings. The
+# dated range is the one delivery figure that is on essentially every page, so it
+# is parsed here and converted to days-from-today.
+# ---------------------------------------------------------------------------
+_MONTHS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+           "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+_ARRIVAL = re.compile(
+    r"(?:arrives?|arriving|delivery|deliver|estimated arrival)"
+    r"(?:\s+by|\s+on|\s+in)?[^A-Za-z0-9]{0,6}"
+    r"(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+)?"
+    r"(?:(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+)?(\d{1,2})"
+    r"(?:\s*(?:-|\u2013|\u2014|to)\s*"
+    r"(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+)?"
+    r"(?:(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+)?(\d{1,2}))?",
+    re.I,
+)
+
+
+def _mkdate(today: _dt.date, mon: str, day: int) -> _dt.date | None:
+    m = _MONTHS.get((mon or "")[:3].lower())
+    if not m:
+        return None
+    for year in (today.year, today.year + 1):
+        try:
+            d = _dt.date(year, m, day)
+        except ValueError:
+            return None
+        if (d - today).days >= -5:
+            return d
+    return None
+
+
+def arrival_window(text: str, today: _dt.date | None = None) -> dict:
+    """'Arrives Dec 5 - Dec 10' -> {'delivery_min_days': n, 'delivery_max_days': m}."""
+    today = today or _dt.date.today()
+    for m in _ARRIVAL.finditer(text or ""):
+        d1 = int(m.group(2))
+        start = _mkdate(today, m.group(1), d1) if m.group(1) else None
+        if start is None:
+            continue
+        end = _mkdate(today, m.group(3) or m.group(1), int(m.group(4))) if m.group(4) else start
+        if end is None or end < start:
+            end = start
+        lo, hi = (start - today).days, (end - today).days
+        if -2 <= lo <= 90 and 0 <= hi <= 120:
+            return {"delivery_min_days": max(0, lo), "delivery_max_days": hi}
+    return {}
+
+
 def extract_detail(html: str, soup, url: str) -> dict:
     """Layered extraction: JSON-LD -> embedded state -> DOM text. Records which fired."""
     out: dict = {
@@ -527,6 +580,13 @@ def extract_detail(html: str, soup, url: str) -> dict:
             lo, hi = int(m.group(1)), int(m.group(2))
             if 0 < lo <= hi <= 120:
                 out["delivery_min_days"], out["delivery_max_days"] = lo, hi
+
+    # 5) Last resort, and in practice the most common source: the dated arrival range.
+    if out["delivery_max_days"] is None and ship_blob:
+        win = arrival_window(ship_blob)
+        if win:
+            out["delivery_min_days"] = win["delivery_min_days"]
+            out["delivery_max_days"] = win["delivery_max_days"]
 
     # "Listed on Nov 3, 2026" — verified identical across three separate crawls of
     # the same listing, so it is the listing's date, not the page's render date.
